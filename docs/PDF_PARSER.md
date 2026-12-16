@@ -41,6 +41,8 @@ Una fila omitida, una página ilegible o un acumulado discrepante producen un av
 
 Se conserva el rango declarado y la opción «Mes actual». `compare_document_metadata` avisa cuando difieren los periodos o criterios de ventas entre farmacias. La web, el pedido y el PDF muestran los criterios sin recortar los meses ni inventar un periodo común. Las series de años distintos se alinean por año; ausencia de datos conserva valores desconocidos.
 
+Ventana dentro de un solo año: si el PDF imprime un único año y su periodo declarado (Desde/Hasta) cae entero en ese año, no existe fila del año anterior por construcción. Esa ausencia no genera `campo_ausente:*_prev`, no cuenta en la comprobación de acumulados (`prev_outside_window` en los metadatos) y el pedido sugerido se calcula solo con el año impreso. El año anterior se muestra como desconocido, nunca como 0. Si no hay periodo declarado, o la ventana llega al año anterior y falta su fila, se mantiene el comportamiento estricto y se pide revisión.
+
 El recuento de cada farmacia en la cabecera del PDF incluye la unión de ventas y situación, indicando aparte cuántos artículos aparecen en ventas. El stock de un código que figura en ambos informes no se suma dos veces. La columna «Parado» corresponde a los criterios originales del informe, que pueden ser días o fechas explícitas.
 
 ## Lectura visual alternativa

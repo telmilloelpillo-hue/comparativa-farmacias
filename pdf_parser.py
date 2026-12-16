@@ -285,15 +285,18 @@ def _validate_product(product):
         if product.get(field) is None:
             warnings.append(f'campo_ausente:{field}')
     for suffix in ('current', 'prev'):
+        # A report whose printed window sits inside one calendar year has no
+        # previous-year row by construction; that is not a missing read.
+        not_applicable = suffix == 'prev' and bool(product.get('prev_outside_window'))
         months = product.get(f'months_{suffix}', [None] * 12)
         total_pdf = product.get(f'total_pdf_{suffix}')
         month_sum = sum(months) if all(v is not None for v in months) else None
         product[f'total_months_{suffix}'] = month_sum
         # A known printed total remains visible even when some months are unread.
         product[f'total_{suffix}'] = total_pdf if total_pdf is not None else month_sum
-        if total_pdf is None:
+        if total_pdf is None and not not_applicable:
             warnings.append(f'campo_ausente:total_{suffix}')
-        if any(value is None for value in months):
+        if any(value is None for value in months) and not not_applicable:
             warnings.append(f'campo_ausente:months_{suffix}')
         if total_pdf is not None and month_sum is not None and total_pdf != month_sum:
             warnings.append(f'total_discrepancia:pdf={total_pdf},calc={month_sum},ano={product.get("year_" + suffix)}')
@@ -346,6 +349,15 @@ def _declared_period(pages):
     return period, criteria
 
 
+def _window_inside_year(period, years, year_current):
+    """True when the printed window lies entirely inside the only printed year."""
+    if year_current is None or set(years) != {year_current}:
+        return False
+    def year_of(value):
+        return int(value[-4:]) if value and re.fullmatch(r'(?:\d{2}/)?\d{2}/\d{4}', value) else None
+    return year_of(period.get('from')) == year_current and year_of(period.get('to')) == year_current
+
+
 def _year_summary(page, layout):
     """The annual summary has its own columns; product coordinates don't apply."""
     words = page.extract_words(x_tolerance=2, y_tolerance=1.5)
@@ -384,14 +396,16 @@ def _sum_complete(values):
     return sum(values) if all(type(value) is int for value in values) else None
 
 
-def _document_metadata(pdf_path, pages, layouts, observations, products, kind):
+def _document_metadata(pdf_path, pages, layouts, observations, products, kind, prev_outside_window=False):
     """Validate cumulative source totals; never use them to replace row values."""
     period, criteria = _declared_period(pages)
     header = detect_pdf_header(pdf_path)
     metadata = {'file': Path(pdf_path).name, 'document_type': header['type'],
                 'pharmacy': header['pharmacy'], 'page_count': len(pages),
                 'period': period, 'criteria': criteria, 'pages': [], 'warnings': [],
-                'order_unsafe': False, 'years': [], 'totals': {}}
+                'order_unsafe': False, 'years': [], 'totals': {},
+                'prev_outside_window': bool(prev_outside_window)}
+    suffixes = ('current',) if prev_outside_window else ('current', 'prev')
     cumulative = []
     all_years = set()
     def warn(page_info, code, message, *, expected=None, actual=None, unsafe=False):
@@ -455,8 +469,8 @@ def _document_metadata(pdf_path, pages, layouts, observations, products, kind):
             if kind == 'sales':
                 printed['total'] = _integer(_zone(line, layout['bounds']['total']))
                 printed['months'] = [_integer(_zone(line, col)) for col in layout['bounds']['months']]
-                calculated['total'] = _sum_complete(p.get('total_' + suffix) for p in cumulative for suffix in ('current', 'prev'))
-                calculated['months'] = [_sum_complete(p['months_' + suffix][i] for p in cumulative for suffix in ('current', 'prev')) for i in range(12)]
+                calculated['total'] = _sum_complete(p.get('total_' + suffix) for p in cumulative for suffix in suffixes)
+                calculated['months'] = [_sum_complete(p['months_' + suffix][i] for p in cumulative for suffix in suffixes) for i in range(12)]
             if not any(value is not None for value in printed.values() if not isinstance(value, list)):
                 continue
             discrepancies = []
@@ -531,6 +545,8 @@ def extract_products(pdf_path, on_page=None, anthropic_key=None):
             years.update(row['year'] for row in _year_summary(page, layout))
         year_current = max(years, default=None)
         year_prev = sorted(years)[-2] if len(years) > 1 else year_current - 1 if year_current is not None else None
+        declared_period, _ = _declared_period(pdf.pages)
+        prev_outside_window = _window_inside_year(declared_period, years, year_current)
         observations = [[] for _ in pdf.pages]
         for page_index, (page, layout) in enumerate(zip(pdf.pages, layouts)):
             if on_page:
@@ -566,6 +582,7 @@ def extract_products(pdf_path, on_page=None, anthropic_key=None):
                            'total_pdf_current': _integer(_zone(current, bounds['total'])) if current else None,
                            'total_pdf_prev': _integer(_zone(previous, bounds['total'])) if previous else None,
                            'pattern': 'A' if current is block['anchor']['line'] else 'B',
+                           'prev_outside_window': prev_outside_window,
                            'warnings': warnings, '_page_idx': page_index,
                            'sources': [source], 'description_source': source,
                            'description_candidates': [dict(source, warnings=list(warnings))]}
@@ -576,7 +593,8 @@ def extract_products(pdf_path, on_page=None, anthropic_key=None):
                 product['description_candidates'][0]['warnings'] = list(product['warnings'])
                 observations[page_index].append(product)
                 _insert_product(products, code, product)
-        products.metadata = _document_metadata(pdf_path, pdf.pages, layouts, observations, products, 'sales')
+        products.metadata = _document_metadata(pdf_path, pdf.pages, layouts, observations, products, 'sales',
+                                               prev_outside_window=prev_outside_window)
     if anthropic_key:
         try:
             _apply_vision_fallback(pdf_path, products, year_current, year_prev, anthropic_key)
@@ -777,7 +795,9 @@ def calculate_pedido(product):
     """Unknown values or disputed sales must not become a suggested order."""
     if product is None:
         return 0
-    totals = [product.get('total_current'), product.get('total_prev')]
+    totals = [product.get('total_current')]
+    if not product.get('prev_outside_window'):
+        totals.append(product.get('total_prev'))
     stock = product.get('stock')
     if stock is None or any(v is None for v in totals) or _order_unsafe(product):
         return None

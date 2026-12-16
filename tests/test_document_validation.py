@@ -60,17 +60,18 @@ def _sales_document(path, pages, *, criteria=None, criteria_page=False, criteria
                 pdf.drawString(description_x, height - top - line_index * leading, text)
             if record.get("code") is not None:
                 pdf.drawString(code_x, height - top, record["code"])
-            for baseline, numbers in [
-                (height - top, [record["stock"], record.get("smin", 1), record.get("year_current", 2026), sum(current)] + current),
-                (height - top - leading, [None, None, record.get("year_prev", 2025), sum(previous)] + previous),
-            ]:
+            rows = [(height - top, [record["stock"], record.get("smin", 1), record.get("year_current", 2026), sum(current)] + current)]
+            if previous is not None:
+                rows.append((height - top - leading, [None, None, record.get("year_prev", 2025), sum(previous)] + previous))
+            for baseline, numbers in rows:
                 for right, number in zip(numeric_x, numbers):
                     if number is not None:
                         pdf.drawRightString(right, baseline, str(number))
             accumulated_stock += record["stock"]
-            accumulated_total += sum(current) + sum(previous)
+            previous_months = previous if previous is not None else [0] * 12
+            accumulated_total += sum(current) + sum(previous_months)
             accumulated_months = [total + first + second for total, first, second
-                                  in zip(accumulated_months, current, previous)]
+                                  in zip(accumulated_months, current, previous_months)]
             top += line_count * leading + 3
 
         pdf.setFillColor(colors.HexColor("#cc5555"))
@@ -98,7 +99,8 @@ def _sales_document(path, pages, *, criteria=None, criteria_page=False, criteria
 
 def _record(code, *, stock, current, previous):
     return {"code": code, "lines": ["PRODUCTO SINTETICO", "1 ENVASE 100 ML"], "stock": stock,
-            "current": [current] + [0] * 11, "previous": [0] * 4 + [previous] + [0] * 7}
+            "current": [current] + [0] * 11,
+            "previous": None if previous is None else [0] * 4 + [previous] + [0] * 7}
 
 
 def _two_page_records():
@@ -301,6 +303,57 @@ def test_current_month_alone_changes_the_compared_report_scope(tmp_path):
     assert comparison["periods_differ"] is True
     assert comparison["documents"]["pdf1"]["period"]["current_month"] is False
     assert comparison["documents"]["pdf2"]["period"]["current_month"] is True
+
+
+def _single_year_records():
+    return [[_record("123456", stock=1, current=12, previous=None)],
+            [_record("234567", stock=0, current=10, previous=None)]]
+
+
+def test_window_inside_one_calendar_year_is_not_a_missing_previous_year(tmp_path):
+    products = pdf_parser.extract_products(_sales_document(
+        tmp_path / "single-year.pdf", _single_year_records(),
+        criteria=["Desde: 01/2026", "Hasta: 12/2026", "Mes actual: S"]))
+    assert products.metadata["prev_outside_window"] is True
+    assert products.metadata["warnings"] == []
+    assert products.metadata["order_unsafe"] is False
+    assert all(not any(w.startswith("campo_ausente:") for w in product["warnings"])
+               for product in products.values())
+    # Not requested is not the same as sold zero: the previous year stays unknown.
+    assert products["123456"]["total_prev"] is None
+    assert pdf_parser.calculate_pedido(products["123456"]) == 2   # ceil(12 / 4) - stock 1
+    assert pdf_parser.calculate_pedido(products["234567"]) == 3   # ceil(10 / 4) - stock 0
+
+
+@pytest.mark.parametrize("criteria", [
+    ["Desde: 05/2025", "Hasta: 04/2026", "Mes actual: N"],
+    ["Agrupar por: Producto"],
+], ids=["window-reaches-previous-year", "no-declared-period"])
+def test_missing_previous_year_row_is_still_flagged_without_a_single_year_window(tmp_path, criteria):
+    products = pdf_parser.extract_products(_sales_document(
+        tmp_path / "strict.pdf", _single_year_records(), criteria=criteria))
+    assert products.metadata["prev_outside_window"] is False
+    assert "campo_ausente:total_prev" in products["123456"]["warnings"]
+    assert pdf_parser.calculate_pedido(products["123456"]) is None
+
+
+def test_single_year_report_next_to_a_two_year_report_keeps_the_period_notice(tmp_path):
+    two_years = pdf_parser.extract_products(_sales_document(
+        tmp_path / "two-years.pdf", _two_page_records(),
+        criteria=["Desde: 05/2025", "Hasta: 04/2026", "Mes actual: N"]))
+    one_year = pdf_parser.extract_products(_sales_document(
+        tmp_path / "one-year.pdf", _single_year_records(),
+        criteria=["Desde: 01/2026", "Hasta: 12/2026", "Mes actual: S"]))
+    document_info = pdf_parser.compare_document_metadata(two_years, one_year)
+    assert document_info["periods_differ"] is True
+    assert document_info["document_warnings"] == [w for w in document_info["document_warnings"]
+                                                  if "periodos" in w]
+    row = next(r for r in pdf_parser.compare_products(two_years, one_year, "A", "B")
+               if r["code"] == "123456")
+    assert row["pedido_no_calculable2"] is False and row["pedido2"] == 2
+    assert row["needs_review"] is False
+    assert row["total2"] == 12 and row["total2_prev"] is None
+    assert row["pedido_no_calculable1"] is False and row["pedido1"] == 0   # ceil((2 + 1) / 4) - stock 3
 
 
 def _known_product(description):
