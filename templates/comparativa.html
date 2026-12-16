@@ -1630,7 +1630,8 @@ function calcPedidoSugerido(r, suffix, n) {
   const farmIdx = isZ ? 1 : 2;
   if (r['pedido_no_calculable' + farmIdx] || r['pedidoNoCalculable' + farmIdx]) return null;
   const totCur = numericValue(r[isZ ? 'total1' : 'total2']);
-  const totPrv = numericValue(r[isZ ? 'total1_prev' : 'total2_prev']);
+  // PDF whose window sits inside one calendar year: no previous-year column exists, so it adds nothing.
+  const totPrv = r['prev' + farmIdx + '_not_applicable'] ? 0 : numericValue(r[isZ ? 'total1_prev' : 'total2_prev']);
   const stock  = numericValue(r[isZ ? 'stock1' : 'stock2']);
   if (totCur === null || totPrv === null || stock === null) return null;
   const v12m   = totCur + totPrv;

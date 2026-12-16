@@ -896,9 +896,14 @@ def compare_products(products1, products2, name1='Farmacia 1', name2='Farmacia 2
             if product.get('year_' + suffix) == year:
                 return product.get(field + '_' + suffix)
         return fallback
+    def prev_not_applicable(product):
+        # The printed window sits inside one calendar year: there is no previous-year column to read.
+        return bool(product and product.get('prev_outside_window'))
     def totals(product):
-        return (annual_value(product, year_current, 'total', '—'),
-                annual_value(product, year_prev, 'total', '—'))
+        previous = '—' if prev_not_applicable(product) else annual_value(product, year_prev, 'total', '—')
+        return annual_value(product, year_current, 'total', '—'), previous
+    def prev_months(product):
+        return [] if prev_not_applicable(product) else annual_value(product, year_prev, 'months', [None] * 12)
     results = []
     for code in all_codes:
         p1, p2, s1, s2 = products1.get(code), products2.get(code), sit1.get(code), sit2.get(code)
@@ -925,6 +930,7 @@ def compare_products(products1, products2, name1='Farmacia 1', name2='Farmacia 2
             'stock1': value(p1 or s1, 'stock'), 'stock2': value(p2 or s2, 'stock'),
             'smin1': value(p1, 'smin'), 'smin2': value(p2, 'smin'),
             'total1': total1, 'total1_prev': prev1, 'total2': total2, 'total2_prev': prev2,
+            'prev1_not_applicable': prev_not_applicable(p1), 'prev2_not_applicable': prev_not_applicable(p2),
             's365_1': value(s1, 'stock'), 's365_2': value(s2, 'stock'),
             'pedido1': None if pedido_no_calculable1 else pedido1,
             'pedido2': None if pedido_no_calculable2 else pedido2,
@@ -935,9 +941,9 @@ def compare_products(products1, products2, name1='Farmacia 1', name2='Farmacia 2
             'parado1': s1 is not None, 'parado2': s2 is not None,
             'caducidad1': value(s1, 'caducidad', ''), 'caducidad2': value(s2, 'caducidad', ''),
             'months1_current': annual_value(p1, year_current, 'months', [None] * 12),
-            'months1_prev': annual_value(p1, year_prev, 'months', [None] * 12),
+            'months1_prev': prev_months(p1),
             'months2_current': annual_value(p2, year_current, 'months', [None] * 12),
-            'months2_prev': annual_value(p2, year_prev, 'months', [None] * 12),
+            'months2_prev': prev_months(p2),
             'sources': sources, 'description_source': description_source,
             'description_candidates': candidates,
         })

@@ -352,7 +352,10 @@ def test_single_year_report_next_to_a_two_year_report_keeps_the_period_notice(tm
                if r["code"] == "123456")
     assert row["pedido_no_calculable2"] is False and row["pedido2"] == 2
     assert row["needs_review"] is False
-    assert row["total2"] == 12 and row["total2_prev"] is None
+    # Not applicable is shown as a dash, never as "Revisar" and never as a zero.
+    assert row["total2"] == 12 and row["total2_prev"] == "—"
+    assert row["prev2_not_applicable"] is True and row["months2_prev"] == []
+    assert row["prev1_not_applicable"] is False and row["total1_prev"] == 1
     assert row["pedido_no_calculable1"] is False and row["pedido1"] == 0   # ceil((2 + 1) / 4) - stock 3
 
 
